@@ -1,0 +1,15 @@
+# Entorno y secretos locales
+.env
+.venv/
+venv/
+env/
+
+# Cachés de Python y tests
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Datos locales y logs (la BD en GitHub Actions se persiste mediante cache)
+data/*.db
+data/*.log
