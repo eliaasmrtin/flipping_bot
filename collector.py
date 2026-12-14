@@ -20,10 +20,17 @@ import requests
 from bs4 import BeautifulSoup, Tag
 
 from config import (
+    BUSQUEDAS_GENERALES,
     IMAP_ALERT_SENDERS,
+    MAX_BUSQUEDAS_POR_CICLO,
+    MAX_CANDIDATOS_IA_POR_CICLO,
+    MODO_DESCUBRIMIENTO,
+    PRECIO_MAX_GENERAL,
+    PRECIO_MIN_GENERAL,
     PRODUCTOS_OBJETIVO,
     RSS_FEEDS,
     WEB_SEARCH_SITES,
+    BusquedaGeneral,
     ConfigError,
     ProductoObjetivo,
     RSSFeedConfig,
@@ -31,7 +38,7 @@ from config import (
     validate_ebay_config,
     validate_imap_config,
 )
-from db import DatabaseManager
+from db import DatabaseManager, calcular_huella
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +289,51 @@ def es_url_anuncio_valida(fuente: str, url: str) -> bool:
     if fuente == "milanuncios":
         return ".htm" in lower
     return True
+
+
+def _seleccionar_busquedas_ciclo(
+    busquedas: list[BusquedaGeneral],
+    limite: int = MAX_BUSQUEDAS_POR_CICLO,
+) -> list[BusquedaGeneral]:
+    """Rota de forma determinista por las categorías para cubrir todo el mercado."""
+    if not busquedas or limite <= 0:
+        return []
+    if len(busquedas) <= limite:
+        return list(busquedas)
+    slot = int(time.time() // (15 * 60))
+    inicio = (slot * limite) % len(busquedas)
+    return [busquedas[(inicio + i) % len(busquedas)] for i in range(limite)]
+
+
+def _construir_consultas_busqueda(
+    productos: dict[str, ProductoObjetivo],
+    busquedas_generales: list[BusquedaGeneral] | None = None,
+    modo_descubrimiento: bool = MODO_DESCUBRIMIENTO,
+    max_busquedas: int = MAX_BUSQUEDAS_POR_CICLO,
+) -> list[tuple[str, float, float]]:
+    """Devuelve lista de (query, precio_min, precio_max) para los recolectores activos."""
+    if busquedas_generales is not None:
+        if busquedas_generales:
+            return [
+                (b["query"], float(b["precio_min"]), float(b["precio_max"]))
+                for b in busquedas_generales
+            ]
+        return [
+            (nombre, 0.0, float(regla["precio_max_compra"]))
+            for nombre, regla in productos.items()
+        ]
+
+    if modo_descubrimiento and productos is PRODUCTOS_OBJETIVO and BUSQUEDAS_GENERALES:
+        seleccion = _seleccionar_busquedas_ciclo(BUSQUEDAS_GENERALES, max_busquedas)
+        return [
+            (b["query"], float(b["precio_min"]), float(b["precio_max"]))
+            for b in seleccion
+        ]
+
+    return [
+        (nombre, 0.0, float(regla["precio_max_compra"]))
+        for nombre, regla in productos.items()
+    ]
 
 
 class IMAPAlertCollector:
@@ -692,6 +744,7 @@ class EBayCollector:
         client_secret: str | None = None,
         marketplace_id: str | None = None,
         productos: dict[str, ProductoObjetivo] = PRODUCTOS_OBJETIVO,
+        busquedas_generales: list[BusquedaGeneral] | None = None,
         timeout: int = 15,
     ) -> None:
         cid, csecret, mkt = validate_ebay_config(
@@ -703,6 +756,7 @@ class EBayCollector:
         self._client_secret = csecret
         self.marketplace_id = mkt
         self.productos = productos
+        self.busquedas_generales = busquedas_generales
         self.timeout = timeout
         self._access_token: str | None = None
         self._token_expires_at: float = 0.0
@@ -816,13 +870,22 @@ class EBayCollector:
         }
         anuncios: list[AnuncioRecolectado] = []
 
-        for producto, regla in self.productos.items():
+        consultas = _construir_consultas_busqueda(
+            self.productos,
+            busquedas_generales=self.busquedas_generales,
+        )
+        for query, precio_min, precio_max in consultas:
+            rango_precio = (
+                f"[{precio_min:.2f}..{precio_max:.2f}]"
+                if precio_min > 0
+                else f"[..{precio_max:.2f}]"
+            )
             params = {
-                "q": producto,
+                "q": query,
                 "limit": "20",
                 "sort": "newlyListed",
                 "filter": (
-                    f"price:[..{regla['precio_max_compra']:.2f}],"
+                    f"price:{rango_precio},"
                     "priceCurrency:EUR,"
                     "conditions:{USED|FOR_PARTS_OR_NOT_WORKING},"
                     "buyingOptions:{FIXED_PRICE}"
@@ -839,7 +902,7 @@ class EBayCollector:
                 data = response.json()
             except (requests.RequestException, ValueError) as exc:
                 safe_err = self._sanitize_error(str(exc))
-                logger.warning("Error consultando eBay para '%s': %s", producto, safe_err)
+                logger.warning("Error consultando eBay para '%s': %s", query, safe_err)
                 continue
 
             items = data.get("itemSummaries") if isinstance(data, dict) else None
@@ -883,6 +946,7 @@ class WebSearchCollector:
         freshness: str | None = None,
         sites: dict[str, str] | None = None,
         productos: dict[str, ProductoObjetivo] = PRODUCTOS_OBJETIVO,
+        busquedas_generales: list[BusquedaGeneral] | None = None,
         timeout: int = 15,
     ) -> None:
         key, resolved_freshness = validate_brave_config(
@@ -893,6 +957,7 @@ class WebSearchCollector:
         self.freshness = resolved_freshness
         self.sites = sites if sites is not None else WEB_SEARCH_SITES
         self.productos = productos
+        self.busquedas_generales = busquedas_generales
         self.timeout = timeout
 
     def _sanitize_error(self, message: str) -> str:
@@ -907,10 +972,14 @@ class WebSearchCollector:
         }
         anuncios: list[AnuncioRecolectado] = []
 
-        for producto in self.productos:
+        consultas = _construir_consultas_busqueda(
+            self.productos,
+            busquedas_generales=self.busquedas_generales,
+        )
+        for query, _pmin, _pmax in consultas:
             for fuente, site in self.sites.items():
                 params = {
-                    "q": f"site:{site} {producto}",
+                    "q": f"site:{site} {query}",
                     "country": "ES",
                     "search_lang": "es",
                     "freshness": self.freshness,
@@ -929,7 +998,7 @@ class WebSearchCollector:
                     safe_err = self._sanitize_error(str(exc))
                     logger.warning(
                         "Error en búsqueda web Brave para '%s' (%s): %s",
-                        producto,
+                        query,
                         fuente,
                         safe_err,
                     )
@@ -984,10 +1053,12 @@ class WallapopAPICollector:
     def __init__(
         self,
         productos: dict[str, ProductoObjetivo] = PRODUCTOS_OBJETIVO,
+        busquedas_generales: list[BusquedaGeneral] | None = None,
         timeout: int = 15,
         delay_range: tuple[float, float] = (2.0, 4.0),
     ) -> None:
         self.productos = productos
+        self.busquedas_generales = busquedas_generales
         self.timeout = timeout
         self.delay_range = delay_range
 
@@ -1067,18 +1138,25 @@ class WallapopAPICollector:
         }
         anuncios: list[AnuncioRecolectado] = []
 
-        for idx, (producto, regla) in enumerate(self.productos.items()):
+        consultas = _construir_consultas_busqueda(
+            self.productos,
+            busquedas_generales=self.busquedas_generales,
+        )
+        for idx, (query, precio_min, precio_max) in enumerate(consultas):
             if idx > 0 and self.delay_range[1] > 0:
                 pausa = random.uniform(self.delay_range[0], self.delay_range[1])
                 time.sleep(pausa)
 
-            params = {
-                "keywords": producto,
-                "max_sale_price": str(int(regla["precio_max_compra"])),
+            params: dict[str, str] = {
+                "keywords": query,
+                "max_sale_price": str(int(precio_max)),
                 "order_by": "newest",
                 "source": "search_box",
                 "country_code": "ES",
             }
+            if precio_min > 0:
+                params["min_sale_price"] = str(int(precio_min))
+
             try:
                 response = requests.get(
                     self._SEARCH_URL,
@@ -1087,14 +1165,14 @@ class WallapopAPICollector:
                     timeout=self.timeout,
                 )
             except requests.RequestException as exc:
-                logger.warning("Error de red consultando Wallapop API para '%s': %s", producto, exc)
+                logger.warning("Error de red consultando Wallapop API para '%s': %s", query, exc)
                 continue
 
             if response.status_code in (403, 429):
                 logger.warning(
                     "Wallapop API devolvió HTTP %d para '%s'; se omite el resto de consultas Wallapop.",
                     response.status_code,
-                    producto,
+                    query,
                 )
                 break
 
@@ -1102,7 +1180,7 @@ class WallapopAPICollector:
                 response.raise_for_status()
                 payload = response.json()
             except (requests.RequestException, ValueError) as exc:
-                logger.warning("Respuesta inválida de Wallapop API para '%s': %s", producto, exc)
+                logger.warning("Respuesta inválida de Wallapop API para '%s': %s", query, exc)
                 continue
 
             for item in self._extraer_items(payload):
@@ -1144,11 +1222,13 @@ class CashConvertersCollector:
     def __init__(
         self,
         productos: dict[str, ProductoObjetivo] = PRODUCTOS_OBJETIVO,
+        busquedas_generales: list[BusquedaGeneral] | None = None,
         search_url: str = _DEFAULT_SEARCH_URL,
         timeout: int = 15,
         delay_range: tuple[float, float] = (1.5, 3.0),
     ) -> None:
         self.productos = productos
+        self.busquedas_generales = busquedas_generales
         self.search_url = search_url
         self.timeout = timeout
         self.delay_range = delay_range
@@ -1157,6 +1237,7 @@ class CashConvertersCollector:
         self,
         html: str,
         precio_max: float,
+        precio_min: float = 0.0,
     ) -> list[AnuncioRecolectado]:
         """Extrae productos del HTML de resultados de Cash Converters."""
         soup = BeautifulSoup(html, "html.parser")
@@ -1191,7 +1272,7 @@ class CashConvertersCollector:
 
             texto_cont = " ".join(cont.get_text(" ", strip=True).split())
             precio = extraer_precio_eur(texto_cont)
-            if precio is None or precio > precio_max:
+            if precio is None or precio < precio_min or precio > precio_max:
                 continue
 
             titulo_tag = cont.find(["h2", "h3", "h4"])
@@ -1231,14 +1312,20 @@ class CashConvertersCollector:
         }
         anuncios: list[AnuncioRecolectado] = []
 
-        for idx, (producto, regla) in enumerate(self.productos.items()):
+        consultas = _construir_consultas_busqueda(
+            self.productos,
+            busquedas_generales=self.busquedas_generales,
+        )
+        for idx, (query, precio_min, precio_max) in enumerate(consultas):
             if idx > 0 and self.delay_range[1] > 0:
                 time.sleep(random.uniform(self.delay_range[0], self.delay_range[1]))
 
             params = {
-                "q": producto,
-                "pmax": f"{regla['precio_max_compra']:.2f}",
+                "q": query,
+                "pmax": f"{precio_max:.2f}",
             }
+            if precio_min > 0:
+                params["pmin"] = f"{precio_min:.2f}"
             try:
                 response = requests.get(
                     self.search_url,
@@ -1247,25 +1334,25 @@ class CashConvertersCollector:
                     timeout=self.timeout,
                 )
             except requests.RequestException as exc:
-                logger.warning("Error de red consultando Cash Converters para '%s': %s", producto, exc)
+                logger.warning("Error de red consultando Cash Converters para '%s': %s", query, exc)
                 continue
 
             if response.status_code in (403, 429):
                 logger.warning(
                     "Cash Converters devolvió HTTP %d para '%s'; se omite el resto de consultas.",
                     response.status_code,
-                    producto,
+                    query,
                 )
                 break
 
             try:
                 response.raise_for_status()
             except requests.RequestException as exc:
-                logger.warning("Error HTTP en Cash Converters para '%s': %s", producto, exc)
+                logger.warning("Error HTTP en Cash Converters para '%s': %s", query, exc)
                 continue
 
             anuncios.extend(
-                self._extraer_tarjetas_html(response.text, regla["precio_max_compra"])
+                self._extraer_tarjetas_html(response.text, precio_max, precio_min=precio_min)
             )
 
         logger.info("Cash Converters recolectó %d anuncio(s) bruto(s).", len(anuncios))
@@ -1298,10 +1385,15 @@ class AnuncioCollector:
     def filtrar_anuncios(
         self,
         anuncios: list[AnuncioRecolectado],
+        modo_descubrimiento: bool = MODO_DESCUBRIMIENTO,
+        max_candidatos: int = MAX_CANDIDATOS_IA_POR_CICLO,
     ) -> list[AnuncioRecolectado]:
-        """Filtra por producto/precio máximo y descarta anuncios ya vistos en SQLite."""
-        filtrados: list[AnuncioRecolectado] = []
-        vistos_lote: set[tuple[str, str]] = set()
+        """Filtra chollos prioritarios/generales y elimina duplicados por ID, URL y huella."""
+        prioritarios: list[AnuncioRecolectado] = []
+        descubrimiento: list[AnuncioRecolectado] = []
+        claves_vistas: set[tuple[str, str]] = set()
+        urls_vistas: set[str] = set()
+        huellas_vistas: set[str] = set()
 
         for anuncio in anuncios:
             producto = coincide_producto_objetivo(
@@ -1310,25 +1402,52 @@ class AnuncioCollector:
                 precio=anuncio["precio"],
                 productos=self.productos,
             )
-            if producto is None:
+            es_descubrimiento = (
+                producto is None
+                and modo_descubrimiento
+                and PRECIO_MIN_GENERAL <= anuncio["precio"] <= PRECIO_MAX_GENERAL
+            )
+            if producto is None and not es_descubrimiento:
                 continue
 
             clave = (anuncio["id_anuncio"], anuncio["fuente"])
-            if clave in vistos_lote:
-                continue
-            vistos_lote.add(clave)
+            url = anuncio["url"]
+            huella = calcular_huella(anuncio["titulo"], anuncio["precio"])
 
-            if self.db.existe_anuncio(anuncio["id_anuncio"], anuncio["fuente"]):
+            if clave in claves_vistas or url in urls_vistas or huella in huellas_vistas:
+                continue
+            claves_vistas.add(clave)
+            urls_vistas.add(url)
+            huellas_vistas.add(huella)
+
+            if self.db.ya_fue_visto(
+                id_anuncio=anuncio["id_anuncio"],
+                fuente=anuncio["fuente"],
+                url=url,
+                titulo=anuncio["titulo"],
+                precio=anuncio["precio"],
+            ):
                 logger.debug(
-                    "Anuncio ya registrado en SQLite descartado: [%s] %s",
+                    "Anuncio duplicado descartado por SQLite: [%s] %s",
                     anuncio["fuente"],
                     anuncio["id_anuncio"],
                 )
                 continue
 
-            filtrados.append(anuncio)
+            if producto is not None:
+                prioritarios.append(anuncio)
+            else:
+                descubrimiento.append(anuncio)
 
-        return filtrados
+        seleccionados = prioritarios + descubrimiento
+        if max_candidatos > 0 and len(seleccionados) > max_candidatos:
+            logger.info(
+                "Limitando candidatos para IA en este ciclo a %d (de %d únicos).",
+                max_candidatos,
+                len(seleccionados),
+            )
+            seleccionados = seleccionados[:max_candidatos]
+        return seleccionados
 
     def recolectar_nuevos(
         self,

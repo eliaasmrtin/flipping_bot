@@ -17,23 +17,28 @@ from config import ESTIMATED_COSTS_EUR, GEMINI_MODEL, validate_gemini_config
 logger = logging.getLogger(__name__)
 
 _SYSTEM_INSTRUCTION = (
-    "Eres un analista experto en compraventa (flipping) de electrónica de segunda mano en España. "
+    "Eres un analista experto en compraventa (flipping) de electrónica y tecnología de segunda mano en España. "
     "Evalúa cada anuncio con criterio conservador para detectar posibles estafas, anuncios engañosos "
     "('solo caja', 'solo funda', 'solo accesorios', 'para piezas', cuentas sospechosas), dispositivos "
-    "bloqueados (iCloud/MDM/BIOS con contraseña) o fallos ocultos.\n"
+    "bloqueados (iCloud/MDM/BIOS con contraseña), productos que NO son tecnología/electrónica rentable "
+    "o fallos ocultos.\n"
     "Cuando se adjunte la fotografía del anuncio, inspecciónala visualmente para detectar daños físicos "
     "(pantallas rotas, golpes, grietas, bisagras dañadas), fotos de caja vacía, ausencia de componentes "
     "o incoherencias entre la foto y el título/descripción.\n"
+    "Si no se indica un precio medio de reventa de referencia, estima de forma realista y conservadora el "
+    "precio medio de reventa en el mercado de segunda mano en España (Wallapop/eBay) para ese producto exacto.\n"
     "Debes clasificar el anuncio en exactamente una categoría:\n"
-    "- CHOLLO_REAL: producto auténtico y funcional (o como nuevo) con margen claro de reventa.\n"
+    "- CHOLLO_REAL: producto tecnológico auténtico y funcional con margen claro de reventa.\n"
     "- ROTO_REPARABLE: fallo menor o falta de accesorio/componente barato (cargador, SSD, batería, almohadillas) "
     "que sigue dejando buen margen tras repararlo.\n"
-    "- DESCARTAR: solo caja/accesorios, probable estafa, bloqueo serio, daño irreparable o margen insuficiente.\n"
+    "- DESCARTAR: solo caja/accesorios, probable estafa, no es electrónica demandada, bloqueo serio, daño irreparable o margen insuficiente.\n"
     "Devuelve siempre un JSON válido conforme al esquema solicitado:\n"
+    "- producto_detectado: nombre claro del modelo/producto identificado\n"
+    "- precio_medio_reventa_eur: precio medio de reventa estimado en EUR (>= 0)\n"
     "- categoria: CHOLLO_REAL | ROTO_REPARABLE | DESCARTAR\n"
     "- confianza: entero del 1 al 10\n"
     "- motivo: explicación breve en español (máximo 2 frases)\n"
-    "- margen_estimado_eur: precio_medio_reventa - precio_compra - costes_estimados"
+    "- margen_estimado_eur: precio_medio_reventa_eur - precio_compra - costes_estimados"
 )
 
 
@@ -52,6 +57,8 @@ class CategoriaAnuncio(str, Enum):
 class AnalisisAnuncio(BaseModel):
     """Esquema JSON estructurado para el veredicto de Gemini."""
 
+    producto_detectado: str = Field(..., min_length=1, max_length=120)
+    precio_medio_reventa_eur: float = Field(..., ge=0.0)
     categoria: CategoriaAnuncio
     confianza: int = Field(..., ge=1, le=10)
     motivo: str = Field(..., min_length=1, max_length=400)
@@ -135,30 +142,42 @@ class GeminiAnalyzer:
     def _construir_prompt(
         self,
         anuncio: AnuncioRecolectado,
-        producto: str,
-        precio_medio_reventa: float,
+        producto: str | None = None,
+        precio_medio_reventa: float | None = None,
     ) -> str:
-        """Construye el prompt de evaluación para un anuncio concreto."""
-        margen_teorico = precio_medio_reventa - anuncio["precio"] - self.costes_estimados_eur
+        """Construye el prompt de evaluación para un anuncio concreto o general."""
+        if producto and precio_medio_reventa is not None:
+            margen_teorico = precio_medio_reventa - anuncio["precio"] - self.costes_estimados_eur
+            referencia = (
+                f"Producto objetivo de referencia: {producto}\n"
+                f"Precio medio de reventa estimado: {precio_medio_reventa:.2f} EUR\n"
+                f"Fórmula de margen neto: {precio_medio_reventa:.2f} - {anuncio['precio']:.2f} "
+                f"- {self.costes_estimados_eur:.2f} = {margen_teorico:.2f} EUR\n"
+            )
+        else:
+            referencia = (
+                "Producto objetivo: Descubrimiento libre de electrónica/tecnología.\n"
+                "Identifica el modelo exacto en 'producto_detectado', estima de forma conservadora "
+                "su precio medio de reventa en España en 'precio_medio_reventa_eur' y calcula "
+                "margen_estimado_eur = precio_medio_reventa_eur - precio_compra - costes_estimados.\n"
+            )
+
         return (
-            f"Producto objetivo: {producto}\n"
+            f"{referencia}"
             f"Fuente: {anuncio['fuente']}\n"
             f"Título del anuncio: {anuncio['titulo']}\n"
             f"Descripción: {anuncio['descripcion'] or '(sin descripción)'}\n"
             f"Precio de compra: {anuncio['precio']:.2f} EUR\n"
-            f"Precio medio de reventa estimado: {precio_medio_reventa:.2f} EUR\n"
             f"Costes estimados (envío/comisión): {self.costes_estimados_eur:.2f} EUR\n"
-            f"Fórmula de margen neto: {precio_medio_reventa:.2f} - {anuncio['precio']:.2f} "
-            f"- {self.costes_estimados_eur:.2f} = {margen_teorico:.2f} EUR\n"
             f"URL: {anuncio['url']}\n\n"
-            "Analiza este anuncio y responde únicamente con el JSON estructurado."
+            "Analiza este anuncio (y su imagen si se adjunta) y responde únicamente con el JSON estructurado."
         )
 
     def analizar_anuncio(
         self,
         anuncio: AnuncioRecolectado,
-        producto: str,
-        precio_medio_reventa: float,
+        producto: str | None = None,
+        precio_medio_reventa: float | None = None,
     ) -> AnalisisAnuncio:
         """Analiza un anuncio nuevo usando Gemini con texto e imagen si está disponible."""
         prompt = self._construir_prompt(

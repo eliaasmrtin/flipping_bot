@@ -41,6 +41,14 @@ class RSSFeedConfig(TypedDict):
     enabled: bool
 
 
+class BusquedaGeneral(TypedDict):
+    """Búsqueda amplia de categoría electrónica para descubrimiento de chollos."""
+
+    query: str
+    precio_min: float
+    precio_max: float
+
+
 PRODUCTOS_OBJETIVO: dict[str, ProductoObjetivo] = {
     "Sony WH-1000XM4": {
         "precio_max_compra": 110.0,
@@ -78,6 +86,23 @@ WEB_SEARCH_SITES: dict[str, str] = {
     "milanuncios": "milanuncios.com",
 }
 
+BUSQUEDAS_GENERALES: list[BusquedaGeneral] = [
+    {"query": "auriculares sony bose", "precio_min": 35.0, "precio_max": 180.0},
+    {"query": "portatil thinkpad macbook", "precio_min": 90.0, "precio_max": 450.0},
+    {"query": "ipad pro air", "precio_min": 90.0, "precio_max": 350.0},
+    {"query": "nintendo switch oled", "precio_min": 90.0, "precio_max": 210.0},
+    {"query": "steam deck", "precio_min": 140.0, "precio_max": 340.0},
+    {"query": "playstation 5 ps5", "precio_min": 180.0, "precio_max": 360.0},
+    {"query": "dji mini dron", "precio_min": 100.0, "precio_max": 320.0},
+    {"query": "gopro hero", "precio_min": 60.0, "precio_max": 220.0},
+    {"query": "camara sony canon", "precio_min": 100.0, "precio_max": 400.0},
+    {"query": "impresora 3d bambu", "precio_min": 80.0, "precio_max": 320.0},
+    {"query": "garmin fenix", "precio_min": 80.0, "precio_max": 280.0},
+    {"query": "tarjeta grafica rtx", "precio_min": 90.0, "precio_max": 400.0},
+    {"query": "tableta grafica wacom", "precio_min": 35.0, "precio_max": 160.0},
+    {"query": "monitor 4k oled", "precio_min": 80.0, "precio_max": 320.0},
+]
+
 
 def _resolve_db_path(raw_path: str) -> Path:
     """Resuelve la ruta de la base de datos respecto a BASE_DIR si es relativa."""
@@ -109,6 +134,18 @@ def _parse_float_env(name: str, default: float) -> float:
         return default
 
 
+def _parse_bool_env(name: str, default: bool) -> bool:
+    """Lee un booleano desde variable de entorno."""
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "si", "sí", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").strip().upper()
@@ -131,6 +168,12 @@ EBAY_MARKETPLACE_ID: str = os.getenv("EBAY_MARKETPLACE_ID", "EBAY_ES").strip() o
 
 BRAVE_API_KEY: str = os.getenv("BRAVE_API_KEY", "").strip()
 WEB_SEARCH_FRESHNESS: str = os.getenv("WEB_SEARCH_FRESHNESS", "pw").strip() or "pw"
+
+MODO_DESCUBRIMIENTO: bool = _parse_bool_env("MODO_DESCUBRIMIENTO", True)
+PRECIO_MIN_GENERAL: float = _parse_float_env("PRECIO_MIN_GENERAL", 25.0)
+PRECIO_MAX_GENERAL: float = _parse_float_env("PRECIO_MAX_GENERAL", 500.0)
+MAX_BUSQUEDAS_POR_CICLO: int = max(1, _parse_int_env("MAX_BUSQUEDAS_POR_CICLO", 5))
+MAX_CANDIDATOS_IA_POR_CICLO: int = max(1, _parse_int_env("MAX_CANDIDATOS_IA_POR_CICLO", 12))
 
 
 def validate_telegram_config(

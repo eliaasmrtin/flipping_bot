@@ -31,15 +31,15 @@ logger = logging.getLogger(__name__)
 
 ANUNCIOS_SIMULADOS_TEST: list[AnuncioRecolectado] = [
     {
-        "id_anuncio": "sim-wallapop-xm4-001",
+        "id_anuncio": "sim-wallapop-switch-001",
         "fuente": "wallapop",
-        "titulo": "Sony WH-1000XM4 negros completos",
-        "precio": 95.0,
+        "titulo": "Nintendo Switch OLED blanca completa",
+        "precio": 150.0,
         "descripcion": (
-            "Auriculares en perfecto estado, usados muy poco. Incluyen funda rígida original, "
-            "cable de carga USB-C y cable jack."
+            "Consola en perfecto estado con dock original, Joy-Con blancos, cargador y caja. "
+            "Muy poco uso."
         ),
-        "url": "https://es.wallapop.com/item/sony-wh-1000xm4-999000111",
+        "url": "https://es.wallapop.com/item/nintendo-switch-oled-999000111",
     },
     {
         "id_anuncio": "sim-wallapop-xm4-caja-002",
@@ -176,16 +176,27 @@ def procesar_candidatos(
     }
 
     for item in candidatos:
+        if db.ya_fue_visto(
+            id_anuncio=item["id_anuncio"],
+            fuente=item["fuente"],
+            url=item["url"],
+            titulo=item["titulo"],
+            precio=item["precio"],
+        ):
+            logger.debug("Candidato ya visto omitido antes de analizar: %s", item["titulo"])
+            continue
+
         producto = coincide_producto_objetivo(
             titulo=item["titulo"],
             descripcion=item["descripcion"],
             precio=item["precio"],
             productos=PRODUCTOS_OBJETIVO,
         )
-        if producto is None:
-            continue
-
-        precio_reventa = PRODUCTOS_OBJETIVO[producto]["precio_medio_reventa"]
+        precio_reventa: float | None = (
+            PRODUCTOS_OBJETIVO[producto]["precio_medio_reventa"]
+            if producto is not None
+            else None
+        )
 
         try:
             analisis = analyzer.analizar_anuncio(
@@ -204,9 +215,17 @@ def procesar_candidatos(
             )
             continue
 
+        producto_final = producto or analisis.producto_detectado
+        reventa_final = (
+            precio_reventa
+            if precio_reventa is not None
+            else analisis.precio_medio_reventa_eur
+        )
+
         veredicto_resumen = (
-            f"{analisis.categoria.value} (conf {analisis.confianza}/10, "
-            f"margen {analisis.margen_estimado_eur:+.2f} EUR): {analisis.motivo}"
+            f"{analisis.categoria.value} | {producto_final} "
+            f"(conf {analisis.confianza}/10, margen {analisis.margen_estimado_eur:+.2f} EUR): "
+            f"{analisis.motivo}"
         )
         anuncio_db = Anuncio(
             id_anuncio=item["id_anuncio"],
@@ -221,7 +240,7 @@ def procesar_candidatos(
             logger.info(
                 "ALERTA [%s] %s | %s | conf=%d/10 | margen=%.2f EUR",
                 item["fuente"],
-                item["titulo"],
+                producto_final,
                 analisis.categoria.value,
                 analisis.confianza,
                 analisis.margen_estimado_eur,
@@ -229,8 +248,8 @@ def procesar_candidatos(
             try:
                 notifier.enviar_alerta_chollo(
                     anuncio=anuncio_db,
-                    producto=producto,
-                    precio_medio_reventa=precio_reventa,
+                    producto=producto_final,
+                    precio_medio_reventa=reventa_final,
                     categoria=analisis.categoria.value,
                     confianza=analisis.confianza,
                     motivo=analisis.motivo,
@@ -252,7 +271,7 @@ def procesar_candidatos(
             logger.info(
                 "DESCARTADO [%s] %s | %s | conf=%d/10 | margen=%.2f EUR | %s",
                 item["fuente"],
-                item["titulo"],
+                producto_final,
                 analisis.categoria.value,
                 analisis.confianza,
                 analisis.margen_estimado_eur,
