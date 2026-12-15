@@ -2,7 +2,8 @@ name: Flipping Bot
 
 on:
   schedule:
-    - cron: "7,27,47 * * * *"
+    # Dos veces al día (09:17 y 19:17 UTC ≈ 10:17 y 20:17 hora de España en invierno)
+    - cron: "17 9,19 * * *"
   workflow_dispatch:
     inputs:
       test_mode:
