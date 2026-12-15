@@ -87,21 +87,69 @@ WEB_SEARCH_SITES: dict[str, str] = {
 }
 
 BUSQUEDAS_GENERALES: list[BusquedaGeneral] = [
-    {"query": "auriculares sony bose", "precio_min": 35.0, "precio_max": 180.0},
-    {"query": "portatil thinkpad macbook", "precio_min": 90.0, "precio_max": 450.0},
-    {"query": "ipad pro air", "precio_min": 90.0, "precio_max": 350.0},
-    {"query": "nintendo switch oled", "precio_min": 90.0, "precio_max": 210.0},
-    {"query": "steam deck", "precio_min": 140.0, "precio_max": 340.0},
-    {"query": "playstation 5 ps5", "precio_min": 180.0, "precio_max": 360.0},
-    {"query": "dji mini dron", "precio_min": 100.0, "precio_max": 320.0},
-    {"query": "gopro hero", "precio_min": 60.0, "precio_max": 220.0},
-    {"query": "camara sony canon", "precio_min": 100.0, "precio_max": 400.0},
-    {"query": "impresora 3d bambu", "precio_min": 80.0, "precio_max": 320.0},
-    {"query": "garmin fenix", "precio_min": 80.0, "precio_max": 280.0},
-    {"query": "tarjeta grafica rtx", "precio_min": 90.0, "precio_max": 400.0},
-    {"query": "tableta grafica wacom", "precio_min": 35.0, "precio_max": 160.0},
-    {"query": "monitor 4k oled", "precio_min": 80.0, "precio_max": 320.0},
+    {"query": "Sony WH-1000XM4", "precio_min": 40.0, "precio_max": 130.0},
+    {"query": "Sony WH-1000XM5", "precio_min": 80.0, "precio_max": 200.0},
+    {"query": "Bose QuietComfort", "precio_min": 50.0, "precio_max": 160.0},
+    {"query": "AirPods Pro", "precio_min": 50.0, "precio_max": 150.0},
+    {"query": "MacBook Air", "precio_min": 150.0, "precio_max": 450.0},
+    {"query": "Lenovo ThinkPad", "precio_min": 80.0, "precio_max": 220.0},
+    {"query": "iPad Air", "precio_min": 100.0, "precio_max": 300.0},
+    {"query": "iPad Pro", "precio_min": 150.0, "precio_max": 400.0},
+    {"query": "Nintendo Switch OLED", "precio_min": 90.0, "precio_max": 210.0},
+    {"query": "Steam Deck", "precio_min": 140.0, "precio_max": 340.0},
+    {"query": "PlayStation 5", "precio_min": 180.0, "precio_max": 360.0},
+    {"query": "DJI Mini", "precio_min": 100.0, "precio_max": 320.0},
+    {"query": "GoPro Hero", "precio_min": 60.0, "precio_max": 220.0},
+    {"query": "Garmin Fenix", "precio_min": 80.0, "precio_max": 280.0},
+    {"query": "Bambu Lab A1", "precio_min": 80.0, "precio_max": 260.0},
+    {"query": "Wacom Intuos", "precio_min": 35.0, "precio_max": 130.0},
+    {"query": "RTX 3060", "precio_min": 90.0, "precio_max": 220.0},
+    {"query": "RTX 4060", "precio_min": 120.0, "precio_max": 280.0},
 ]
+
+KEYWORDS_TECNOLOGIA: tuple[str, ...] = (
+    "auriculares",
+    "cascos",
+    "sony",
+    "bose",
+    "airpods",
+    "macbook",
+    "thinkpad",
+    "portatil",
+    "laptop",
+    "ipad",
+    "tablet",
+    "wacom",
+    "switch",
+    "nintendo",
+    "steam deck",
+    "playstation",
+    "ps5",
+    "xbox",
+    "consola",
+    "dji",
+    "dron",
+    "gopro",
+    "camara",
+    "garmin",
+    "smartwatch",
+    "bambu",
+    "impresora 3d",
+    "rtx",
+    "grafica",
+    "gpu",
+    "monitor",
+    "ssd",
+    "nvme",
+    "iphone",
+    "samsung galaxy",
+    "pixel",
+    "kindle",
+    "apple watch",
+    "altavoz",
+    "teclado mecanico",
+    "raton gaming",
+)
 
 
 def _resolve_db_path(raw_path: str) -> Path:
@@ -173,7 +221,7 @@ MODO_DESCUBRIMIENTO: bool = _parse_bool_env("MODO_DESCUBRIMIENTO", True)
 PRECIO_MIN_GENERAL: float = _parse_float_env("PRECIO_MIN_GENERAL", 25.0)
 PRECIO_MAX_GENERAL: float = _parse_float_env("PRECIO_MAX_GENERAL", 500.0)
 MAX_BUSQUEDAS_POR_CICLO: int = max(1, _parse_int_env("MAX_BUSQUEDAS_POR_CICLO", 5))
-MAX_CANDIDATOS_IA_POR_CICLO: int = max(1, _parse_int_env("MAX_CANDIDATOS_IA_POR_CICLO", 12))
+MAX_CANDIDATOS_IA_POR_CICLO: int = max(1, _parse_int_env("MAX_CANDIDATOS_IA_POR_CICLO", 20))
 
 
 def validate_telegram_config(

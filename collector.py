@@ -22,6 +22,7 @@ from bs4 import BeautifulSoup, Tag
 from config import (
     BUSQUEDAS_GENERALES,
     IMAP_ALERT_SENDERS,
+    KEYWORDS_TECNOLOGIA,
     MAX_BUSQUEDAS_POR_CICLO,
     MAX_CANDIDATOS_IA_POR_CICLO,
     MODO_DESCUBRIMIENTO,
@@ -272,6 +273,43 @@ def coincide_producto_objetivo(
             return nombre
 
     return None
+
+
+def es_anuncio_tecnologia(titulo: str, descripcion: str) -> bool:
+    """Comprueba si un anuncio de feed general pertenece a electrónica/tecnología."""
+    texto_norm = normalizar_texto(f"{titulo} {descripcion}")
+    if not texto_norm:
+        return False
+    for kw in KEYWORDS_TECNOLOGIA:
+        kw_norm = normalizar_texto(kw)
+        if kw_norm and re.search(rf"\b{re.escape(kw_norm)}\b", texto_norm):
+            return True
+    return False
+
+
+def _intercalar_por_fuente(
+    por_fuente: dict[str, list[AnuncioRecolectado]],
+) -> list[AnuncioRecolectado]:
+    """Alterna anuncios de distintas fuentes (round-robin) para que ninguna acapare el cupo."""
+    if not por_fuente:
+        return []
+    orden_preferido = ["wallapop", "milanuncios", "cashconverters", "ebay", "chollometro"]
+    fuentes = [f for f in orden_preferido if f in por_fuente] + sorted(
+        f for f in por_fuente if f not in orden_preferido
+    )
+    resultado: list[AnuncioRecolectado] = []
+    idx = 0
+    while True:
+        agregado = False
+        for fuente in fuentes:
+            lista = por_fuente[fuente]
+            if idx < len(lista):
+                resultado.append(lista[idx])
+                agregado = True
+        if not agregado:
+            break
+        idx += 1
+    return resultado
 
 
 def es_url_anuncio_valida(fuente: str, url: str) -> bool:
@@ -1388,9 +1426,10 @@ class AnuncioCollector:
         modo_descubrimiento: bool = MODO_DESCUBRIMIENTO,
         max_candidatos: int = MAX_CANDIDATOS_IA_POR_CICLO,
     ) -> list[AnuncioRecolectado]:
-        """Filtra chollos prioritarios/generales y elimina duplicados por ID, URL y huella."""
+        """Filtra chollos tech/prioritarios, deduplica y balancea por fuente."""
+        fuentes_rss = {f["fuente"].strip().lower() for f in RSS_FEEDS}
         prioritarios: list[AnuncioRecolectado] = []
-        descubrimiento: list[AnuncioRecolectado] = []
+        por_fuente: dict[str, list[AnuncioRecolectado]] = {}
         claves_vistas: set[tuple[str, str]] = set()
         urls_vistas: set[str] = set()
         huellas_vistas: set[str] = set()
@@ -1409,6 +1448,10 @@ class AnuncioCollector:
             )
             if producto is None and not es_descubrimiento:
                 continue
+
+            if es_descubrimiento and anuncio["fuente"].lower() in fuentes_rss:
+                if not es_anuncio_tecnologia(anuncio["titulo"], anuncio["descripcion"]):
+                    continue
 
             clave = (anuncio["id_anuncio"], anuncio["fuente"])
             url = anuncio["url"]
@@ -1437,8 +1480,9 @@ class AnuncioCollector:
             if producto is not None:
                 prioritarios.append(anuncio)
             else:
-                descubrimiento.append(anuncio)
+                por_fuente.setdefault(anuncio["fuente"], []).append(anuncio)
 
+        descubrimiento = _intercalar_por_fuente(por_fuente)
         seleccionados = prioritarios + descubrimiento
         if max_candidatos > 0 and len(seleccionados) > max_candidatos:
             logger.info(
